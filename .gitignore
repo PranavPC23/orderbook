@@ -1,0 +1,8 @@
+# VS-Code internal data & Other hidden data
+/.vscode/
+
+# Clang generated index
+/.cache/
+
+# builds
+/build*/
