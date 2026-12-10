@@ -1,0 +1,47 @@
+# Name of the workflow
+name: CI
+
+# Event(s) that will trigger this workflow
+on:
+  # A push to the main branch
+  push:
+    branches: [main]
+  # A Pull_request being opened, getting new commits pushed, or reopened
+  pull_request:
+
+# Jobs that run as part of the workflow
+jobs:
+  # Job ID
+  build-test:
+    # Distinguishable name of the job
+    name: build-test (sanitizers=${{ matrix.sanitizers }}) (compiler=${{ matrix.compiler }})
+    # OS it runs on
+    runs-on: ubuntu-24.04
+    # Used for matrix strategy
+    strategy:
+      # When fail-fast is set to true, if even a single job fails then all are terminated
+      fail-fast: false
+      matrix:
+        # sanitizers is a variable defined for creating the cross product matrix
+        sanitizers: [OFF, ON]
+        compiler: [g++, clang++]
+    steps:
+    # uses: runs a ready-made action (repo actions/checkout, version v4). It clones the commit that triggered the run into the empty VM
+      - uses: actions/checkout@v4
+    # This step installs the necessary dependencies on the runner (run: executes our own shell commands)
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build libgtest-dev
+    # This step configures the build. '>' folds the lines below into one command joined by spaces
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Debug
+          -DENABLE_SANITIZERS=${{ matrix.sanitizers }}
+          -DCMAKE_CXX_COMPILER=${{ matrix.compiler }}
+
+    # This step is the actual build step
+      - name: Build
+        run: cmake --build build
+    # This step runs the tests we have written
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
