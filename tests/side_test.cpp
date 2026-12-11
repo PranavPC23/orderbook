@@ -30,5 +30,6 @@ namespace orderbook {
             EXPECT_EQ(opposite(opposite(Side::Buy)), Side::Buy);
             EXPECT_EQ(opposite(opposite(Side::Sell)), Side::Sell);
         }
+        void PrintTo(Side side, std::ostream* os) { *os << to_string(side); }
     }
 }
