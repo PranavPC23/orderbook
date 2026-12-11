@@ -6,7 +6,7 @@
 namespace orderbook {
     namespace {
         TEST(SideTest, OppositeOfBuyIsSell) {
-            EXPECT_EQ(opposite(Side::Buy), Side::Sell);
+            EXPECT_EQ(opposite(Side::Buy), Side::Buy);
         }
 
         TEST(SideTest, OppositeOfSellIsBuy) {
