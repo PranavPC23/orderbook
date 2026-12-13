@@ -1,0 +1,5 @@
+include(GoogleTest)
+add_executable(refs_tests refs.cpp refs_test.cpp pointers.cpp pointers_test.cpp)
+target_link_libraries(refs_tests PRIVATE GTest::gtest_main)
+target_compile_options(refs_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+gtest_discover_tests(refs_tests)

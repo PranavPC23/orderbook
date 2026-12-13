@@ -17,4 +17,8 @@ target_include_directories(orderbook PUBLIC include)
 target_compile_options(orderbook PRIVATE -Wall -Wextra -Wpedantic -Werror)
 
 enable_testing()
+find_package(GTest REQUIRED)
+
 add_subdirectory(tests)
+
+add_subdirectory(exercises)
