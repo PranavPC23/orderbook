@@ -1,4 +1,3 @@
-find_package(GTest REQUIRED)
 
 add_executable(orderbook_tests side_test.cpp)
 target_link_libraries(orderbook_tests PRIVATE orderbook GTest::gtest_main)
