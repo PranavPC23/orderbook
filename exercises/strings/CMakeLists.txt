@@ -1,0 +1,5 @@
+include(GoogleTest)
+add_executable(strings_tests strings.cpp strings_test.cpp)
+target_link_libraries(strings_tests PRIVATE GTest::gtest_main)
+target_compile_options(strings_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+gtest_discover_tests(strings_tests)
