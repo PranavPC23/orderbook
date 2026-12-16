@@ -1,9 +1,9 @@
-#include "strings.h"
-
 #include <gtest/gtest.h>
 
 #include <string>
 #include <type_traits>
+
+#include "string_utils.h"
 
 namespace exercises {
 namespace {

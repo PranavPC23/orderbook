@@ -1,4 +1,4 @@
-#include "strings.h"
+#include "string_utils.h"
 namespace exercises {
 std::string_view trim(std::string_view s) {
     std::size_t start = s.find_first_not_of(' ');
