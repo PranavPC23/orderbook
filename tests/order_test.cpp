@@ -1,0 +1,89 @@
+#include "orderbook/order.h"
+
+#include <gtest/gtest.h>
+
+#include <stdexcept>
+
+namespace orderbook {
+namespace {
+TEST(OrderTest, NewOrderHasGivenFieldsAndNothingFilled) {
+    Order o{1, Side::Buy, 1000, 50};
+    EXPECT_EQ(o.id(), OrderID{1});
+    EXPECT_EQ(o.side(), Side::Buy);
+    EXPECT_EQ(o.price(), 1000);
+    EXPECT_EQ(o.quantity(), 50);
+    EXPECT_EQ(o.remaining(), 50);
+    EXPECT_EQ(o.filled(), 0);
+    EXPECT_FALSE(o.is_filled());
+}  // catches: those implementations which do not initialise the class object correctly, eg a
+   // constructor that forgets to initialise remaining_ = quantity_
+TEST(OrderTest, RejectZeroAndNegativeQuantity) {
+    EXPECT_THROW(Order(1, Side::Buy, 1000, 0), std::invalid_argument);
+    EXPECT_THROW(Order(1, Side::Buy, 1000, -5), std::invalid_argument);
+}  // catches: implementations which have reject < 0 quantity
+TEST(OrderTest, RejectZeroAndNegativePrice) {
+    EXPECT_THROW(Order(1, Side::Buy, 0, 50), std::invalid_argument);
+    EXPECT_THROW(Order(1, Side::Buy, -100, 50), std::invalid_argument);
+}  // catches: implementations which have reject < 0 price
+TEST(OrderTest, PartialFillReducesRemaining) {
+    Order o{1, Side::Buy, 100, 50};
+    o.fill(19);
+    EXPECT_EQ(o.remaining(), 31);
+    EXPECT_EQ(o.filled(), 19);
+    EXPECT_FALSE(o.is_filled());
+}  // catches those implementations which have different variables for remaining and filled, and
+   // don't update both
+TEST(OrderTest, TwoFillsAccumulate) {
+    Order o{1, Side::Buy, 100, 50};
+    o.fill(10);
+    EXPECT_EQ(o.remaining(), 40);
+    EXPECT_EQ(o.filled(), 10);
+    o.fill(10);
+    EXPECT_EQ(o.remaining(), 30);
+    EXPECT_EQ(o.filled(), 20);
+}  // catches: implementations that subtract from quantity everytime
+TEST(OrderTest, ExactFillMarksFilled) {
+    Order o{1, Side::Buy, 100, 50};
+    o.fill(50);
+    EXPECT_EQ(o.remaining(), 0);
+    EXPECT_EQ(o.filled(), 50);
+    EXPECT_TRUE(o.is_filled());
+}  // catches: is_filled is written as remaining_ < 0, which is never true, it also catches the
+   // overfill check written as q >= remaining_
+TEST(OrderTest, RejectZeroAndNegativeFill) {
+    Order o{1, Side::Buy, 100, 50};
+    EXPECT_THROW(o.fill(0), std::invalid_argument);
+    EXPECT_THROW(o.fill(-1), std::invalid_argument);  // catches: check written as q == 0
+    EXPECT_EQ(o.remaining(), 50);                     // catches: state changed before the throw
+}
+TEST(OrderTest, OverfillThrowsAndLeavesOrderUnchanged) {
+    Order o{1, Side::Buy, 100, 50};
+    o.fill(20);
+    EXPECT_THROW(o.fill(31), std::invalid_argument);
+    // catches: subtract first, then check
+    EXPECT_EQ(o.remaining(), 30);
+    EXPECT_EQ(o.filled(), 20);
+    EXPECT_FALSE(o.is_filled());
+    o.fill(30);  // catches: q >= remaining_ rejected (off-by-one at the boundary)
+    EXPECT_TRUE(o.is_filled());
+}
+TEST(OrderTest, FillAfterFullFillThrows) {
+    Order o{1, Side::Buy, 100, 50};
+    o.fill(50);
+    EXPECT_THROW(o.fill(1), std::invalid_argument);  // catches: no check once remaining is 0
+    EXPECT_EQ(o.remaining(), 0);
+}
+TEST(OrderTest, GettersWorkOnConstSellOrder) {
+    // Compile-time part: fails to build if any getter isn't const.
+    // Runtime part: catches a constructor that hardcodes Side::Buy.
+    const Order o{2, Side::Sell, 1000, 50};
+    EXPECT_EQ(o.id(), OrderID{2});
+    EXPECT_EQ(o.side(), Side::Sell);
+    EXPECT_EQ(o.price(), 1000);
+    EXPECT_EQ(o.quantity(), 50);
+    EXPECT_EQ(o.remaining(), 50);
+    EXPECT_EQ(o.filled(), 0);
+    EXPECT_FALSE(o.is_filled());
+}
+}  // namespace
+}  // namespace orderbook
