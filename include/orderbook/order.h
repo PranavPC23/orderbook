@@ -5,7 +5,7 @@
 
 namespace orderbook {
 class Order {
-public:
+   public:
     explicit Order(OrderID id, Side side, Price price, Quantity quantity);
 
     OrderID id() const { return id_; }
@@ -20,7 +20,7 @@ public:
     // Throws std::invalid_argument if q <= 0 or q > remaining().
     void fill(Quantity q);
 
-private:
+   private:
     OrderID id_{};
     Side side_{};
     Price price_{};
