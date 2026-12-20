@@ -1,6 +1,5 @@
 #include "orderbook/order_book.h"
 
-#include <cstddef>
 #include <format>
 #include <stdexcept>
 
