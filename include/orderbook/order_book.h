@@ -9,6 +9,7 @@
 // - Empty side: best_bid()/best_ask() return std::nullopt; asking for the best
 //   bid when the buy side is empty is not an error.
 
+#include <cstddef>
 #include <functional>
 #include <list>
 #include <map>
