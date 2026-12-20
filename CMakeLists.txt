@@ -12,7 +12,7 @@ if(ENABLE_SANITIZERS)
   add_link_options(-fsanitize=address,undefined)
 endif()
 
-add_library(orderbook src/side.cpp src/order.cpp)
+add_library(orderbook src/side.cpp src/order.cpp src/order_book.cpp)
 target_include_directories(orderbook PUBLIC include)
 target_compile_options(orderbook PRIVATE -Wall -Wextra -Wpedantic -Werror)
 
