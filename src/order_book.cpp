@@ -7,7 +7,7 @@
 
 namespace orderbook {
 
-void OrderBook::add(Order o) {
+std::vector<Trade> OrderBook::add(Order o) {
     if (contains(o.id()))
         throw std::invalid_argument(std::format("Order with id: {} already exists", o.id()));
     if (o.is_filled())
@@ -28,6 +28,7 @@ void OrderBook::add(Order o) {
                                      std::move(o));  // same as push_back, but returns an iterator
         index_[it->id()] = it;
     }
+    return {};
 }
 std::optional<Price> OrderBook::best_bid() const {
     if (bid_side_.empty()) return std::nullopt;
