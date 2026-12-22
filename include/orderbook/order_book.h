@@ -1,11 +1,20 @@
 #pragma once
 
 // Decisions:
-// - Invalid input: duplicate order IDs, and partly/fully filled orders
-//   (remaining != quantity) -> throw std::invalid_argument, similar to Order.
-// - Crossing orders: today we simply add the order to its respective bid/ask
-//   side. Known gap, fixed on Day 11 (an order that crosses the spread won't
-//   rest; it fills first).
+// - Invalid input: non-increasing order IDs (this covers duplicates), and
+//   partly/fully filled orders (remaining != quantity) -> throw
+//   std::invalid_argument, similar to Order. All checks run before any
+//   matching, so the book is unchanged on a throw.
+// - Order IDs: must be strictly increasing (the book sits behind a sequencer
+//   that assigns them in arrival order). IDs start at 1. A fully filled ID can
+//   never be reused, and only the last accepted ID is stored (O(1) memory).
+// - Crossing orders: an incoming order that crosses the spread trades
+//   immediately against the opposite side, best price first, oldest first
+//   within a level, at the resting order's price. Whatever is left rests at
+//   its own limit price.
+// - Trades: add returns them in execution order as std::vector<Trade> (empty
+//   vector = no allocation). Known optimisation candidate for the Day 15
+//   benchmark (caller-provided buffer or callback).
 // - Empty side: best_bid()/best_ask() return std::nullopt; asking for the best
 //   bid when the buy side is empty is not an error.
 
@@ -15,18 +24,24 @@
 #include <map>
 #include <optional>
 #include <unordered_map>
+#include <vector>
 
 #include "orderbook/order.h"
 #include "orderbook/side.h"
+#include "orderbook/trade.h"
 #include "orderbook/types.h"
 
 namespace orderbook {
 
 class OrderBook {
    public:
-    // Rests the limit order on its side. Throws std::invalid_argument on a duplicate
-    // ID or an order with fills applied; the book is unchanged in that case.
-    void add(Order o);
+    // Matches the limit order against the opposite side and returns the trades
+    // in execution order; the remainder rests on its side. Throws
+    // std::invalid_argument on a non-increasing ID or an order with fills
+    // applied; the book is unchanged in that case.
+    // O(log L) with no trades; O(k + m + log L) for k fills across m levels
+    // (L = levels on the side being changed).
+    std::vector<Trade> add(Order o);
 
     std::optional<Price> best_bid() const;  // O(1); std::nullopt if no bids
     std::optional<Price> best_ask() const;  // O(1); std::nullopt if no asks
@@ -38,6 +53,18 @@ class OrderBook {
     bool contains(OrderID id) const { return index_.contains(id); }
 
    private:
+    // Matches `incoming` against `opposite` (asks for a buy, bids for a sell)
+    // while it has quantity left and `crosses(incoming price, level price)`
+    // holds. Fills both orders, appends one Trade per fill, and erases filled
+    // orders (index first, then the list node) and empty levels.
+    // Defined in order_book.cpp: only instantiated there.
+    template <typename Levels, typename Crosses>
+    void match(Order& incoming, Levels& opposite, Crosses crosses, std::vector<Trade>& trades);
+
+    // Puts an already-validated order at the back of its price level and
+    // records it in index_. Used for a fresh order and for a remainder.
+    void rest(const Order& o);
+
     // Buy side: price level -> orders in arrival order (FIFO).
     // Highest price at begin(). Find/insert level O(log L), best O(1).
     std::map<Price, std::list<Order>, std::greater<Price>> bid_side_;
@@ -46,9 +73,12 @@ class OrderBook {
     std::map<Price, std::list<Order>> ask_side_;
 
     // OrderID -> the order's position in its level's list. List iterators stay
-    // valid when other orders are inserted/erased. Duplicate check and (Day 12)
-    // cancel in O(1) average.
+    // valid when other orders are inserted/erased. (Day 12) cancel in O(1)
+    // average.
     std::unordered_map<OrderID, std::list<Order>::iterator> index_;
+
+    // Last accepted ID; the next one must be greater. 0 = none yet.
+    OrderID last_id_{0};
 };
 
 }  // namespace orderbook

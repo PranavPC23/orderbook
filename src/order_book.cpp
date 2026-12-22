@@ -1,5 +1,6 @@
 #include "orderbook/order_book.h"
 
+#include <algorithm>
 #include <format>
 #include <stdexcept>
 
@@ -7,9 +8,11 @@
 
 namespace orderbook {
 
-void OrderBook::add(Order o) {
+std::vector<Trade> OrderBook::add(Order o) {
     if (contains(o.id()))
-        throw std::invalid_argument(std::format("Order with id: {} already exists", o.id()));
+        throw std::invalid_argument(std::format(
+            "Order with id: {} already exists",
+            o.id()));  // redundant with the last_id_ check; kept for a clearer error message.
     if (o.is_filled())
         throw std::invalid_argument(
             std::format("Cannot add a fully filled order with id: {}", o.id()));
@@ -17,15 +20,61 @@ void OrderBook::add(Order o) {
         throw std::invalid_argument(std::format(
             "Cannot add a partially filled order with id: {}, remaining: {}, quantity: {}", o.id(),
             o.remaining(), o.quantity()));
+    if (o.id() <= last_id_)
+        throw std::invalid_argument(
+            std::format("Order ID: {} must be strictly greater than the last accepted ID: {}",
+                        o.id(), last_id_));
+    last_id_ = o.id();
+    std::vector<Trade> trades;
+    if (o.side() == Side::Buy) {
+        match(o, ask_side_, [](Price mine, Price lvl) { return mine >= lvl; }, trades);
+    } else {
+        match(o, bid_side_, [](Price mine, Price lvl) { return mine <= lvl; }, trades);
+    }
+    if (!o.is_filled()) rest(o);
+    return trades;
+}
+
+template <typename Levels, typename Crosses>
+void OrderBook::match(Order& incoming, Levels& opposite, Crosses crosses,
+                      std::vector<Trade>& trades) {
+    while (!opposite.empty() && crosses(incoming.price(), opposite.begin()->first) &&
+           incoming.remaining() > 0) {
+        auto it = opposite.begin();
+        // Match the incoming order to the first order of the opposite side
+        Order& matched_order = *((it->second).begin());
+        Quantity trade_quantity = std::min(incoming.remaining(), matched_order.remaining());
+        // fill the incoming and the matched_order with the trade_quantity
+        matched_order.fill(trade_quantity);
+        incoming.fill(trade_quantity);
+        // log the trade in the vector<trades>
+        if (incoming.side() == Side::Buy) {
+            trades.push_back({incoming.id(), matched_order.id(), it->first, trade_quantity});
+        } else {
+            trades.push_back({matched_order.id(), incoming.id(), it->first, trade_quantity});
+        }
+        // once the trade has been recorded, if the matched_order has been completely filled,
+        // delete it from the opposite map, index_ map, and if price level becomes empty delete that
+        // as well.
+        if (matched_order.is_filled()) {
+            index_.erase(matched_order.id());
+            (it->second).pop_front();
+            if ((it->second).empty()) opposite.erase(it);
+        }
+    }
+}
+void OrderBook::rest(const Order& o) {
     if (o.side() == Side::Buy) {
         std::list<Order>& price_level = bid_side_[o.price()];
-        auto it = price_level.insert(price_level.end(),
-                                     std::move(o));  // same as push_back, but returns an iterator
+        auto it = price_level.insert(
+            price_level.end(),
+            o);  // copies the order into the level, same as push_back, but returns an iterator
         index_[it->id()] = it;
     } else {
         std::list<Order>& price_level = ask_side_[o.price()];
-        auto it = price_level.insert(price_level.end(),
-                                     std::move(o));  // same as push_back, but returns an iterator
+        auto it = price_level.insert(
+            price_level.end(),
+            o);  // copies the order into the level, same as push_back, but returns an iterator
         index_[it->id()] = it;
     }
 }

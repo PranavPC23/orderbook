@@ -4,12 +4,16 @@
 
 #include <cstddef>
 #include <stdexcept>
+#include <vector>
 
 #include "orderbook/order.h"
 #include "orderbook/side.h"
+#include "orderbook/trade.h"
 
 namespace orderbook {
 namespace {
+
+// ---- Day 10: add, best bid/ask ----
 
 // catches: routing bug: add puts a Buy order on the ask side (flipped if), or
 // puts every order on one side
@@ -48,8 +52,9 @@ TEST(OrderBookTest, TwoOrdersAtSamePriceBothRest) {
     EXPECT_FALSE(book.best_ask().has_value());
 }
 
-// catches: implementations which add the order without checking if the ID is
-// already present; also replacing/erasing the original on a duplicate
+// catches: implementations which add the order without checking the ID (IDs
+// must be strictly increasing from Day 11, so a duplicate is rejected); also
+// replacing/erasing the original on a duplicate
 TEST(OrderBookTest, RejectsDuplicateIdSameSide) {
     OrderBook book{};
     book.add(Order{1, Side::Buy, 50, 5});
@@ -92,17 +97,6 @@ TEST(OrderBookTest, RejectsFullyFilledOrder) {
     EXPECT_FALSE(book.best_ask().has_value());
 }
 
-// catches: dropping or rejecting a crossing order. Documents the Day 10
-// decision (no matching yet); changes on Day 11
-TEST(OrderBookTest, CrossingOrderRestsToday) {
-    OrderBook book{};
-    book.add(Order{1, Side::Sell, 48, 5});
-    book.add(Order{2, Side::Buy, 50, 5});  // bid above the best ask: crosses
-    EXPECT_EQ(book.size(), std::size_t{2});
-    EXPECT_EQ(book.best_bid(), Price{50});
-    EXPECT_EQ(book.best_ask(), Price{48});
-}
-
 // catches: sentinel values instead of nullopt; calling begin() on an empty map
 // (UB, crashes under ASan)
 TEST(OrderBookTest, EmptyBookHasNoBestPrices) {
@@ -132,5 +126,266 @@ TEST(OrderBookTest, BestAskIsLowestPrice) {
     EXPECT_EQ(book.best_ask(), Price{100});
 }
 
+// ---- Day 11: matching + partial fills ----
+
+Order buy(OrderID id, Price p, Quantity q) { return Order{id, Side::Buy, p, q}; }
+Order sell(OrderID id, Price p, Quantity q) { return Order{id, Side::Sell, p, q}; }
+
+// Requirement 8: after every add, best bid < best ask whenever both sides exist.
+void expect_not_crossed(const OrderBook& book) {
+    const auto bid = book.best_bid();
+    const auto ask = book.best_ask();
+    if (bid && ask) {
+        EXPECT_LT(*bid, *ask);
+    }
+}
+
+// catches: matching when the price doesn't cross (wrong comparison), or a
+// non-crossing buy not resting
+TEST(OrderBookMatchTest, NonCrossingBuyRestsWithNoTrades) {
+    OrderBook book{};
+    book.add(sell(1, 101, 5));
+    const auto trades = book.add(buy(2, 100, 3));
+    EXPECT_TRUE(trades.empty());
+    EXPECT_EQ(book.size(), std::size_t{2});
+    EXPECT_EQ(book.best_bid(), Price{100});
+    EXPECT_EQ(book.best_ask(), Price{101});
+    expect_not_crossed(book);
+}
+
+// catches: the same bugs on the sell side (the other template instantiation)
+TEST(OrderBookMatchTest, NonCrossingSellRestsWithNoTrades) {
+    OrderBook book{};
+    book.add(buy(1, 100, 5));
+    const auto trades = book.add(sell(2, 101, 3));
+    EXPECT_TRUE(trades.empty());
+    EXPECT_EQ(book.size(), std::size_t{2});
+    EXPECT_EQ(book.best_bid(), Price{100});
+    EXPECT_EQ(book.best_ask(), Price{101});
+    expect_not_crossed(book);
+}
+
+// catches: `>` instead of `>=` for an incoming buy (equal price must trade);
+// either index entry left behind when both orders fill exactly
+TEST(OrderBookMatchTest, BuyAtBestAskPriceTrades) {
+    OrderBook book{};
+    book.add(sell(1, 101, 5));
+    const auto trades = book.add(buy(2, 101, 5));
+    const std::vector<Trade> expected{{2, 1, 101, 5}};
+    EXPECT_EQ(trades, expected);
+    EXPECT_EQ(book.size(), std::size_t{0});
+    EXPECT_FALSE(book.contains(1));
+    EXPECT_FALSE(book.contains(2));
+    EXPECT_FALSE(book.best_bid().has_value());
+    EXPECT_FALSE(book.best_ask().has_value());
+}
+
+// catches: `<` instead of `<=` for an incoming sell; buy/sell IDs swapped in
+// the Trade
+TEST(OrderBookMatchTest, SellAtBestBidPriceTrades) {
+    OrderBook book{};
+    book.add(buy(1, 100, 5));
+    const auto trades = book.add(sell(2, 100, 5));
+    const std::vector<Trade> expected{{1, 2, 100, 5}};
+    EXPECT_EQ(trades, expected);
+    EXPECT_EQ(book.size(), std::size_t{0});
+}
+
+// catches: trading at the incoming order's price instead of the resting
+// order's (buy side)
+TEST(OrderBookMatchTest, IncomingBuyTradesAtRestingAskPrice) {
+    OrderBook book{};
+    book.add(sell(1, 101, 5));
+    const auto trades = book.add(buy(2, 105, 5));
+    ASSERT_EQ(trades.size(), std::size_t{1});
+    EXPECT_EQ(trades[0].price, Price{101});
+}
+
+// catches: the same price bug on the sell side
+TEST(OrderBookMatchTest, IncomingSellTradesAtRestingBidPrice) {
+    OrderBook book{};
+    book.add(buy(1, 100, 5));
+    const auto trades = book.add(sell(2, 95, 5));
+    ASSERT_EQ(trades.size(), std::size_t{1});
+    EXPECT_EQ(trades[0].price, Price{100});
+}
+
+// catches: a fully filled incoming order resting anyway; the resting order's
+// remaining not reduced
+TEST(OrderBookMatchTest, IncomingFullyFilledRestingPartiallyFilled) {
+    OrderBook book{};
+    book.add(sell(1, 101, 10));
+    const auto first = book.add(buy(2, 101, 4));
+    const std::vector<Trade> expected_first{{2, 1, 101, 4}};
+    EXPECT_EQ(first, expected_first);
+    EXPECT_FALSE(book.contains(2));
+    EXPECT_TRUE(book.contains(1));
+    EXPECT_EQ(book.size(), std::size_t{1});
+    EXPECT_FALSE(book.best_bid().has_value());
+    EXPECT_EQ(book.best_ask(), Price{101});
+
+    // Order 1 must have exactly 6 left: a buy of 10 fills 6 and the remaining 4 rest.
+    const auto second = book.add(buy(3, 101, 10));
+    const std::vector<Trade> expected_second{{3, 1, 101, 6}};
+    EXPECT_EQ(second, expected_second);
+    EXPECT_FALSE(book.contains(1));
+    EXPECT_EQ(book.best_bid(), Price{101});
+    EXPECT_FALSE(book.best_ask().has_value());
+    expect_not_crossed(book);
+}
+
+// catches: re-queueing a partially filled resting order at the back of its level
+TEST(OrderBookMatchTest, PartiallyFilledRestingOrderKeepsQueuePosition) {
+    OrderBook book{};
+    book.add(sell(1, 101, 10));
+    book.add(sell(2, 101, 5));
+    book.add(buy(3, 101, 4));  // order 1 now has 6 left
+    const auto trades = book.add(buy(4, 101, 8));
+    const std::vector<Trade> expected{{4, 1, 101, 6}, {4, 2, 101, 2}};
+    EXPECT_EQ(trades, expected);
+    EXPECT_EQ(book.size(), std::size_t{1});  // order 2 with 3 left
+    EXPECT_TRUE(book.contains(2));
+}
+
+// catches: newest-first (LIFO) within a level; stopping after the first fill;
+// index entries left behind for filled orders
+TEST(OrderBookMatchTest, OneLevelFillsOldestFirst) {
+    OrderBook book{};
+    book.add(sell(1, 101, 3));
+    book.add(sell(2, 101, 3));
+    book.add(sell(3, 101, 3));
+    const auto trades = book.add(buy(4, 101, 9));
+    const std::vector<Trade> expected{{4, 1, 101, 3}, {4, 2, 101, 3}, {4, 3, 101, 3}};
+    EXPECT_EQ(trades, expected);
+    EXPECT_EQ(book.size(), std::size_t{0});
+    EXPECT_FALSE(book.contains(1));
+    EXPECT_FALSE(book.contains(2));
+    EXPECT_FALSE(book.contains(3));
+    EXPECT_FALSE(book.best_ask().has_value());
+}
+
+// catches: matching in insertion order instead of price order; an empty level
+// left in the map
+TEST(OrderBookMatchTest, BuySweepsAskLevelsBestPriceFirstAndFullyFills) {
+    OrderBook book{};
+    book.add(sell(1, 103, 2));  // added out of price order on purpose
+    book.add(sell(2, 101, 2));
+    book.add(sell(3, 102, 2));
+    const auto trades = book.add(buy(4, 103, 6));
+    const std::vector<Trade> expected{{4, 2, 101, 2}, {4, 3, 102, 2}, {4, 1, 103, 2}};
+    EXPECT_EQ(trades, expected);
+    EXPECT_EQ(book.size(), std::size_t{0});
+    EXPECT_FALSE(book.contains(4));
+    EXPECT_FALSE(book.best_ask().has_value());
+}
+
+// catches: matching past the incoming limit price; the remainder not resting,
+// or resting with the wrong quantity or price
+TEST(OrderBookMatchTest, SweepStopsAtLimitAndRemainderRests) {
+    OrderBook book{};
+    book.add(sell(1, 101, 2));
+    book.add(sell(2, 102, 2));
+    book.add(sell(3, 105, 2));
+    const auto trades = book.add(buy(4, 102, 10));
+    const std::vector<Trade> expected{{4, 1, 101, 2}, {4, 2, 102, 2}};
+    EXPECT_EQ(trades, expected);
+    EXPECT_EQ(book.size(), std::size_t{2});  // order 3 and the remainder of order 4
+    EXPECT_TRUE(book.contains(4));
+    EXPECT_EQ(book.best_bid(), Price{102});
+    EXPECT_EQ(book.best_ask(), Price{105});
+    expect_not_crossed(book);
+
+    // The remainder must be exactly 6: a sell of 10 at 102 fills 6, and 4 rest as an ask.
+    const auto next = book.add(sell(5, 102, 10));
+    const std::vector<Trade> expected_next{{4, 5, 102, 6}};
+    EXPECT_EQ(next, expected_next);
+    EXPECT_EQ(book.best_ask(), Price{102});
+    expect_not_crossed(book);
+}
+
+// catches: the bid side matched lowest-first (wrong comparator), or sell-side
+// remainder handling broken
+TEST(OrderBookMatchTest, SellSweepsBidLevelsHighestFirstAndRemainderRests) {
+    OrderBook book{};
+    book.add(buy(1, 99, 2));
+    book.add(buy(2, 101, 2));
+    book.add(buy(3, 100, 2));
+    const auto trades = book.add(sell(4, 100, 5));
+    const std::vector<Trade> expected{{2, 4, 101, 2}, {3, 4, 100, 2}};
+    EXPECT_EQ(trades, expected);
+    EXPECT_EQ(book.best_bid(), Price{99});
+    EXPECT_EQ(book.best_ask(), Price{100});  // 1 left of order 4
+    EXPECT_EQ(book.size(), std::size_t{2});
+    expect_not_crossed(book);
+}
+
+// catches: an emptied level left behind, so best_ask still reports it
+TEST(OrderBookMatchTest, EmptiedLevelRemovedAndBestAskMoves) {
+    OrderBook book{};
+    book.add(sell(1, 101, 2));
+    book.add(sell(2, 102, 2));
+    book.add(buy(3, 101, 2));
+    EXPECT_EQ(book.best_ask(), Price{102});
+    EXPECT_EQ(book.size(), std::size_t{1});
+    EXPECT_FALSE(book.contains(1));
+}
+
+// catches: any add that leaves the book crossed, over a mixed sequence on both sides
+TEST(OrderBookMatchTest, NeverCrossedAfterAnyAdd) {
+    OrderBook book{};
+    book.add(buy(1, 100, 5));
+    expect_not_crossed(book);
+    book.add(sell(2, 102, 5));
+    expect_not_crossed(book);
+    book.add(buy(3, 103, 3));  // trades 3 @ 102
+    expect_not_crossed(book);
+    book.add(sell(4, 99, 4));  // trades 4 @ 100
+    expect_not_crossed(book);
+    book.add(buy(5, 102, 2));  // trades 2 @ 102
+    expect_not_crossed(book);
+    book.add(sell(6, 100, 9));  // trades 1 @ 100, 8 rest
+    expect_not_crossed(book);
+}
+
+// catches: the ID check after matching starts (half-matched, then throw);
+// non-increasing or duplicate IDs accepted
+TEST(OrderBookMatchTest, NonIncreasingIdRejectedWithoutStateChange) {
+    OrderBook book{};
+    book.add(sell(1, 101, 5));
+    book.add(buy(3, 100, 1));
+    EXPECT_THROW(book.add(buy(2, 101, 5)), std::invalid_argument);  // crosses, but ID 2 < 3
+    EXPECT_THROW(book.add(buy(3, 101, 5)), std::invalid_argument);  // duplicate
+    EXPECT_EQ(book.size(), std::size_t{2});
+    EXPECT_FALSE(book.contains(2));
+    EXPECT_EQ(book.best_ask(), Price{101});
+
+    // Order 1 must be untouched: all 5 still there.
+    const auto trades = book.add(buy(4, 101, 5));
+    const std::vector<Trade> expected{{4, 1, 101, 5}};
+    EXPECT_EQ(trades, expected);
+}
+
+// catches: a pre-filled incoming order rejected only after it already matched, last_id moved even
+// after reject
+TEST(OrderBookMatchTest, PreFilledOrderRejectedWithoutStateChange) {
+    OrderBook book{};
+    book.add(sell(1, 101, 5));
+    Order o = buy(2, 101, 5);
+    o.fill(2);
+    EXPECT_THROW(book.add(o), std::invalid_argument);
+    EXPECT_EQ(book.size(), std::size_t{1});
+    EXPECT_FALSE(book.contains(2));
+    EXPECT_EQ(book.best_ask(), Price{101});
+    EXPECT_NO_THROW(
+        book.add(sell(2, 105, 5)));  // id 2 was rejected, but last_id must not have moved.
+    EXPECT_TRUE(book.contains(2));
+}
+// catches: last_id_ updated only when an order rests, so a fully filled incoming ID can be reused.
+TEST(OrderBookMatchTest, RejectOrderWhichReusesFullyFilledOrderID) {
+    OrderBook book{};
+    book.add(sell(1, 101, 5));
+    book.add(buy(2, 101, 5));  // fully filled, never rests → last_id_ stays 1
+    EXPECT_THROW(book.add(buy(2, 100, 1)), std::invalid_argument);
+}
 }  // namespace
 }  // namespace orderbook
