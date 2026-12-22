@@ -59,8 +59,7 @@ class OrderBook {
     // orders (index first, then the list node) and empty levels.
     // Defined in order_book.cpp: only instantiated there.
     template <typename Levels, typename Crosses>
-    void match(Order& incoming, Levels& opposite, Crosses crosses,
-               std::vector<Trade>& trades);
+    void match(Order& incoming, Levels& opposite, Crosses crosses, std::vector<Trade>& trades);
 
     // Puts an already-validated order at the back of its price level and
     // records it in index_. Used for a fresh order and for a remainder.

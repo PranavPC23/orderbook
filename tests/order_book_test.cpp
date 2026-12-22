@@ -365,7 +365,8 @@ TEST(OrderBookMatchTest, NonIncreasingIdRejectedWithoutStateChange) {
     EXPECT_EQ(trades, expected);
 }
 
-// catches: a pre-filled incoming order rejected only after it already matched, last_id moved even after reject
+// catches: a pre-filled incoming order rejected only after it already matched, last_id moved even
+// after reject
 TEST(OrderBookMatchTest, PreFilledOrderRejectedWithoutStateChange) {
     OrderBook book{};
     book.add(sell(1, 101, 5));
@@ -375,9 +376,16 @@ TEST(OrderBookMatchTest, PreFilledOrderRejectedWithoutStateChange) {
     EXPECT_EQ(book.size(), std::size_t{1});
     EXPECT_FALSE(book.contains(2));
     EXPECT_EQ(book.best_ask(), Price{101});
-    EXPECT_NO_THROW(book.add(sell(2, 105, 5))); // id 2 was rejected, but last_id must not have moved.
+    EXPECT_NO_THROW(
+        book.add(sell(2, 105, 5)));  // id 2 was rejected, but last_id must not have moved.
     EXPECT_TRUE(book.contains(2));
 }
-
+// catches: last_id_ updated only when an order rests, so a fully filled incoming ID can be reused.
+TEST(OrderBookMatchTest, RejectOrderWhichReusesFullyFilledOrderID) {
+    OrderBook book{};
+    book.add(sell(1, 101, 5));
+    book.add(buy(2, 101, 5));  // fully filled, never rests → last_id_ stays 1
+    EXPECT_THROW(book.add(buy(2, 100, 1)), std::invalid_argument);
+}
 }  // namespace
 }  // namespace orderbook

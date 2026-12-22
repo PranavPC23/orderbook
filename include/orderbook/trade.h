@@ -10,4 +10,4 @@ struct Trade {
 
     bool operator==(const Trade& other) const = default;
 };
-}
+}  // namespace orderbook
