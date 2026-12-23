@@ -387,5 +387,162 @@ TEST(OrderBookMatchTest, RejectOrderWhichReusesFullyFilledOrderID) {
     book.add(buy(2, 101, 5));  // fully filled, never rests → last_id_ stays 1
     EXPECT_THROW(book.add(buy(2, 100, 1)), std::invalid_argument);
 }
+
+// ---- Day 12: cancel ----
+
+// catches: returning the original quantity instead of what's left
+TEST(OrderBookCancelTest, CancelPartlyFilledReturnsRemaining) {
+    OrderBook book{};
+    book.add(sell(1, 101, 10));
+    book.add(buy(2, 101, 4));  // fills 4 of order 1
+    EXPECT_EQ(book.cancel(1), Quantity{6});
+    EXPECT_EQ(book.size(), std::size_t{0});
+    EXPECT_FALSE(book.contains(1));
+    EXPECT_FALSE(book.best_ask().has_value());
+}
+
+// catches: implementations working for only the sell side; touching the other side
+TEST(OrderBookCancelTest, CancelBidSideOrder) {
+    OrderBook book{};
+    book.add(buy(1, 100, 5));
+    book.add(sell(2, 102, 7));
+    EXPECT_EQ(book.cancel(1), Quantity{5});
+    EXPECT_EQ(book.size(), std::size_t{1});
+    EXPECT_FALSE(book.contains(1));
+    EXPECT_TRUE(book.contains(2));
+    EXPECT_FALSE(book.best_bid().has_value());
+    EXPECT_EQ(book.best_ask(), Price{102});
+}
+
+// catches: implementations working for only the buy side; touching the other side
+TEST(OrderBookCancelTest, CancelSellSideOrder) {
+    OrderBook book{};
+    book.add(buy(1, 100, 5));
+    book.add(sell(2, 102, 7));
+    EXPECT_EQ(book.cancel(2), Quantity{7});
+    EXPECT_EQ(book.size(), std::size_t{1});
+    EXPECT_TRUE(book.contains(1));
+    EXPECT_FALSE(book.contains(2));
+    EXPECT_EQ(book.best_bid(), Price{100});
+    EXPECT_FALSE(book.best_ask().has_value());
+}
+
+// catches: undefined behaviour for an unknown ID (using find's result without checking for end())
+TEST(OrderBookCancelTest, CancelUnknownIdReturnsNullopt) {
+    OrderBook book{};
+    EXPECT_FALSE(book.cancel(1).has_value());  // empty book
+    book.add(buy(1, 100, 5));
+    book.add(sell(2, 102, 7));
+    EXPECT_FALSE(book.cancel(99).has_value());
+    EXPECT_EQ(book.size(), std::size_t{2});
+    EXPECT_EQ(book.best_bid(), Price{100});
+    EXPECT_EQ(book.best_ask(), Price{102});
+}
+
+// catches: an ID left in index_ after a full fill (the cancel would use a dangling iterator)
+TEST(OrderBookCancelTest, CancelFilledOrderReturnsNullopt) {
+    OrderBook book{};
+    book.add(sell(1, 101, 5));
+    book.add(sell(2, 101, 5));
+    book.add(buy(3, 101, 5));  // fills order 1 completely; order 3 never rests
+    EXPECT_FALSE(book.cancel(1).has_value());
+    EXPECT_FALSE(book.cancel(3).has_value());
+    EXPECT_EQ(book.size(), std::size_t{1});
+    EXPECT_TRUE(book.contains(2));
+    EXPECT_EQ(book.best_ask(), Price{101});
+}
+
+// catches: cancel forgetting to erase the ID from index_
+TEST(OrderBookCancelTest, CancelTwiceReturnsNulloptSecondTime) {
+    OrderBook book{};
+    book.add(buy(1, 100, 5));
+    book.add(buy(2, 100, 3));
+    EXPECT_EQ(book.cancel(1), Quantity{5});
+    EXPECT_FALSE(book.cancel(1).has_value());
+    EXPECT_EQ(book.size(), std::size_t{1});
+    EXPECT_TRUE(book.contains(2));
+    EXPECT_EQ(book.best_bid(), Price{100});
+}
+
+// catches: an emptied bid level left in the map (best_bid would still say 100)
+TEST(OrderBookCancelTest, CancelLastOrderAtBestBidMovesBestDown) {
+    OrderBook book{};
+    book.add(buy(1, 100, 5));
+    book.add(buy(2, 99, 5));
+    EXPECT_EQ(book.cancel(1), Quantity{5});
+    EXPECT_EQ(book.best_bid(), Price{99});
+}
+
+// catches: an emptied ask level left in the map (best_ask would still say 101)
+TEST(OrderBookCancelTest, CancelLastOrderAtBestAskMovesBestUp) {
+    OrderBook book{};
+    book.add(sell(1, 101, 5));
+    book.add(sell(2, 102, 5));
+    EXPECT_EQ(book.cancel(1), Quantity{5});
+    EXPECT_EQ(book.best_ask(), Price{102});
+}
+
+// catches: removing the best level instead of the cancelled order's own level
+TEST(OrderBookCancelTest, CancelAwayFromBestLeavesBestAlone) {
+    OrderBook book{};
+    book.add(buy(1, 100, 5));
+    book.add(buy(2, 99, 5));
+    book.add(buy(3, 98, 5));
+    EXPECT_EQ(book.cancel(2), Quantity{5});
+    EXPECT_EQ(book.best_bid(), Price{100});
+
+    // Level 99 is gone, 100 and 98 are still there.
+    const auto trades = book.add(sell(4, 98, 10));
+    const std::vector<Trade> expected{{1, 4, 100, 5}, {3, 4, 98, 5}};
+    EXPECT_EQ(trades, expected);
+}
+
+// The next three show who is first in the queue by trading against the level.
+
+// catches: erasing the wrong order; the next order not moving to the front
+TEST(OrderBookCancelTest, CancelFrontOfLevelKeepsOrderOfOthers) {
+    OrderBook book{};
+    book.add(buy(1, 100, 1));
+    book.add(buy(2, 100, 2));
+    book.add(buy(3, 100, 3));
+    EXPECT_EQ(book.cancel(1), Quantity{1});
+    const auto trades = book.add(sell(4, 100, 5));
+    const std::vector<Trade> expected{{2, 4, 100, 2}, {3, 4, 100, 3}};
+    EXPECT_EQ(trades, expected);
+}
+
+// catches: always erasing the front (pop_front) or the back of the level; removing the whole level
+TEST(OrderBookCancelTest, CancelMiddleOfLevelKeepsOrderOfOthers) {
+    OrderBook book{};
+    book.add(sell(1, 101, 1));
+    book.add(sell(2, 101, 2));
+    book.add(sell(3, 101, 3));
+    EXPECT_EQ(book.cancel(2), Quantity{2});
+    const auto trades = book.add(buy(4, 101, 4));
+    const std::vector<Trade> expected{{4, 1, 101, 1}, {4, 3, 101, 3}};
+    EXPECT_EQ(trades, expected);
+}
+
+// catches: a new order not joining behind the others after the back was cancelled
+TEST(OrderBookCancelTest, CancelBackOfLevelThenNewOrderJoinsBehind) {
+    OrderBook book{};
+    book.add(buy(1, 100, 1));
+    book.add(buy(2, 100, 2));
+    book.add(buy(3, 100, 3));
+    EXPECT_EQ(book.cancel(3), Quantity{3});
+    book.add(buy(4, 100, 4));
+    const auto trades = book.add(sell(5, 100, 7));
+    const std::vector<Trade> expected{{1, 5, 100, 1}, {2, 5, 100, 2}, {4, 5, 100, 4}};
+    EXPECT_EQ(trades, expected);
+}
+
+// catches: cancel changing last_id_, so a cancelled ID could be used again
+TEST(OrderBookCancelTest, CancelledIdCannotBeReused) {
+    OrderBook book{};
+    book.add(buy(1, 100, 5));
+    EXPECT_EQ(book.cancel(1), Quantity{5});
+    EXPECT_THROW(book.add(buy(1, 100, 5)), std::invalid_argument);
+    EXPECT_EQ(book.size(), std::size_t{0});
+}
 }  // namespace
 }  // namespace orderbook

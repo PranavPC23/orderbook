@@ -1,6 +1,7 @@
 #include "orderbook/order_book.h"
 
 #include <algorithm>
+#include <cassert>
 #include <format>
 #include <stdexcept>
 
@@ -85,5 +86,26 @@ std::optional<Price> OrderBook::best_bid() const {
 std::optional<Price> OrderBook::best_ask() const {
     if (ask_side_.empty()) return std::nullopt;
     return ask_side_.begin()->first;
+}
+template <typename Levels>
+void OrderBook::erase_from_level(Levels& levels, Price price, std::list<Order>::iterator order_it) {
+    auto price_level = levels.find(price);
+    assert(price_level != levels.end());
+    (price_level->second).erase(order_it);
+    if (price_level->second.empty()) levels.erase(price_level);
+}
+
+std::optional<Quantity> OrderBook::cancel(OrderID id) {
+    auto it = index_.find(id);
+    if (it == index_.end()) return std::nullopt;
+    // Copy, not a reference: otherwise the final return statement would be reading freed memory.
+    const Order order = *(it->second);
+    if (order.side() == Side::Buy) {
+        erase_from_level(bid_side_, order.price(), it->second);
+    } else {
+        erase_from_level(ask_side_, order.price(), it->second);
+    }
+    index_.erase(it);
+    return order.remaining();
 }
 }  // namespace orderbook
