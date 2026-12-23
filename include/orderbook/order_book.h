@@ -17,6 +17,14 @@
 //   benchmark (caller-provided buffer or callback).
 // - Empty side: best_bid()/best_ask() return std::nullopt; asking for the best
 //   bid when the buy side is empty is not an error.
+// - Cancel: returns the quantity that was still open, or std::nullopt if the ID
+//   isn't resting (unknown, already filled or already cancelled). Not an error:
+//   a cancel often reaches the exchange just after the fill because of the lag between
+//   the firm's orderbook and the actual orderbook.
+// - Cancel cost: O(log L), because index_ stores only the position in the list,
+//   so the level is looked up by price. Storing a pointer to the level would
+//   make it O(1) average unless the level empties; revisit if the benchmark
+//   shows it matters.
 
 #include <cstddef>
 #include <functional>
@@ -43,6 +51,11 @@ class OrderBook {
     // (L = levels on the side being changed).
     std::vector<Trade> add(Order o);
 
+    // Removes a resting order and returns its remaining quantity; std::nullopt
+    // if no order with this ID is resting (the book is unchanged).
+    // O(log L) average (L = levels on that side).
+    std::optional<Quantity> cancel(OrderID id);
+
     std::optional<Price> best_bid() const;  // O(1); std::nullopt if no bids
     std::optional<Price> best_ask() const;  // O(1); std::nullopt if no asks
 
@@ -61,6 +74,10 @@ class OrderBook {
     template <typename Levels, typename Crosses>
     void match(Order& incoming, Levels& opposite, Crosses crosses, std::vector<Trade>& trades);
 
+    // Erases one resting order from its price level, and the level if it is now empty.
+    template <typename Levels>
+    void erase_from_level(Levels& levels, Price price, std::list<Order>::iterator order_it);
+
     // Puts an already-validated order at the back of its price level and
     // records it in index_. Used for a fresh order and for a remainder.
     void rest(const Order& o);
@@ -73,8 +90,8 @@ class OrderBook {
     std::map<Price, std::list<Order>> ask_side_;
 
     // OrderID -> the order's position in its level's list. List iterators stay
-    // valid when other orders are inserted/erased. (Day 12) cancel in O(1)
-    // average.
+    // valid when other orders are inserted/erased, so cancel doesn't have to
+    // scan the level.
     std::unordered_map<OrderID, std::list<Order>::iterator> index_;
 
     // Last accepted ID; the next one must be greater. 0 = none yet.
