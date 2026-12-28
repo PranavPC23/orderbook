@@ -12,9 +12,13 @@ if(ENABLE_SANITIZERS)
   add_link_options(-fsanitize=address,undefined)
 endif()
 
-add_library(orderbook src/side.cpp src/order.cpp src/order_book.cpp)
+add_library(orderbook src/side.cpp src/order.cpp src/order_book.cpp src/replay.cpp)
 target_include_directories(orderbook PUBLIC include)
 target_compile_options(orderbook PRIVATE -Wall -Wextra -Wpedantic -Werror)
+
+add_executable(replay apps/replay.cpp)
+target_link_libraries(replay PRIVATE orderbook)
+target_compile_options(replay PRIVATE -Wall -Wextra -Wpedantic -Werror)
 
 enable_testing()
 find_package(GTest REQUIRED)
