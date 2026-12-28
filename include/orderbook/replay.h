@@ -16,7 +16,7 @@
 //   on quantity 0, which would make a refused order look like a malformed line.
 // - parse_line throws std::runtime_error, not std::invalid_argument, so replay
 //   can tell the two cases apart.
-// - Empty lines are skipped by replay, but still count for the line number in
+// - Empty lines (or only spaces) are skipped, but still count for the line number in
 //   err. parse_line doesn't know the line number; replay adds it.
 // - replay takes a std::istream&, so tests can pass a string instead of a file.
 #include "orderbook/types.h"
@@ -53,6 +53,7 @@ struct ReplaySummary {
     std::optional<Price> best_bid{};
     std::optional<Price> best_ask{};
     std::string err{};  // empty = the whole stream was replayed
+    bool operator==(const ReplaySummary& other) const = default;
 };
 using Event = std::variant<NewLimitOrder, CancelOrder>;
 
