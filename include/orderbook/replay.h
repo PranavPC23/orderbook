@@ -19,15 +19,15 @@
 // - Empty lines (or only spaces) are skipped, but still count for the line number in
 //   err. parse_line doesn't know the line number; replay adds it.
 // - replay takes a std::istream&, so tests can pass a string instead of a file.
-#include "orderbook/types.h"
-#include "orderbook/side.h"
-
-#include <variant>
-#include <optional>
 #include <cstdint>
-#include <string_view>
 #include <istream>
+#include <optional>
 #include <string>
+#include <string_view>
+#include <variant>
+
+#include "orderbook/side.h"
+#include "orderbook/types.h"
 
 namespace orderbook {
 
@@ -36,7 +36,6 @@ struct NewLimitOrder {
     Side side;
     Price price;
     Quantity quantity;
-
 };
 
 struct CancelOrder {
@@ -57,12 +56,13 @@ struct ReplaySummary {
 };
 using Event = std::variant<NewLimitOrder, CancelOrder>;
 
-// it runs a loop that goes over the istream, line by line and calls parse_line and incrementally updates the orderbook
-// it keeps updating the struct ReplaySummary and if it catches a runtime_error, it puts that in err and returns ReplaySummary
-// while errors like invalid_argument from Order and OrderBook are caught and the summary data variables are updated
+// it runs a loop that goes over the istream, line by line and calls parse_line and incrementally
+// updates the orderbook it keeps updating the struct ReplaySummary and if it catches a
+// runtime_error, it puts that in err and returns ReplaySummary while errors like invalid_argument
+// from Order and OrderBook are caught and the summary data variables are updated
 ReplaySummary replay(std::istream& in);
 
-// Parses individual lines, and returns the variant Event accordingly after populating the corresponding struct
-// If it encounters a malformed line, it throws runtime_error
+// Parses individual lines, and returns the variant Event accordingly after populating the
+// corresponding struct If it encounters a malformed line, it throws runtime_error
 Event parse_line(std::string_view line);
 }  // namespace orderbook
