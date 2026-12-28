@@ -51,18 +51,18 @@ struct ReplaySummary {
     std::uint64_t resting_orders{};
     std::optional<Price> best_bid{};
     std::optional<Price> best_ask{};
-    std::string err{};  // empty = the whole stream was replayed
+    std::string err{};  // why the run stopped early; empty = the whole stream was replayed
     bool operator==(const ReplaySummary& other) const = default;
 };
 using Event = std::variant<NewLimitOrder, CancelOrder>;
 
-// it runs a loop that goes over the istream, line by line and calls parse_line and incrementally
-// updates the orderbook it keeps updating the struct ReplaySummary and if it catches a
-// runtime_error, it puts that in err and returns ReplaySummary while errors like invalid_argument
-// from Order and OrderBook are caught and the summary data variables are updated
+// Runs a loop that goes over the istream line by line, calls parse_line and incrementally updates
+// the order book and the summary. If parse_line throws runtime_error, or the stream can't be read,
+// it stops, puts the reason in err and returns the summary so far. An invalid_argument from Order
+// or OrderBook is caught and counted in rejected_orders, and the run carries on.
 ReplaySummary replay(std::istream& in);
 
-// Parses individual lines, and returns the variant Event accordingly after populating the
-// corresponding struct If it encounters a malformed line, it throws runtime_error
+// Parses a single line and returns the Event for it: a NewLimitOrder or a CancelOrder. Throws
+// runtime_error if the line is malformed.
 Event parse_line(std::string_view line);
 }  // namespace orderbook
