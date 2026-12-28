@@ -53,6 +53,12 @@ printf 'LIMIT 1 BUY 100 50\nLIMIT 2 SELL 100 20\nCANCEL 1\n' > orders.txt
 
 A line that can't be read stops the run with a non-zero exit code. An order the book refuses is counted, and the run carries on.
 
+To generate a large random file (the same seed always gives the same file):
+
+```bash
+python3 tools/generate_orders.py --events 1000000 --seed 1 --cancels 0.3 --out /tmp/orders.txt
+```
+
 ## Test
 
 ```bash
