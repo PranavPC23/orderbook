@@ -1,30 +1,36 @@
 #pragma once
 
 // Decisions:
-// - Invalid input: non-increasing order IDs (this covers duplicates), and
-//   partly/fully filled orders (remaining != quantity) -> throw
-//   std::invalid_argument, similar to Order. All checks run before any
-//   matching, so the book is unchanged on a throw.
-// - Order IDs: must be strictly increasing (the book sits behind a sequencer
-//   that assigns them in arrival order). IDs start at 1. A fully filled ID can
-//   never be reused, and only the last accepted ID is stored (O(1) memory).
-// - Crossing orders: an incoming order that crosses the spread trades
-//   immediately against the opposite side, best price first, oldest first
-//   within a level, at the resting order's price. Whatever is left rests at
-//   its own limit price.
-// - Trades: add returns them in execution order as std::vector<Trade> (empty
-//   vector = no allocation). Known optimisation candidate for the Day 15
-//   benchmark (caller-provided buffer or callback).
-// - Empty side: best_bid()/best_ask() return std::nullopt; asking for the best
-//   bid when the buy side is empty is not an error.
-// - Cancel: returns the quantity that was still open, or std::nullopt if the ID
-//   isn't resting (unknown, already filled or already cancelled). Not an error:
-//   a cancel often reaches the exchange just after the fill because of the lag between
-//   the firm's orderbook and the actual orderbook.
-// - Cancel cost: O(log L), because index_ stores only the position in the list,
-//   so the level is looked up by price. Storing a pointer to the level would
-//   make it O(1) average unless the level empties; revisit if the benchmark
-//   shows it matters.
+// - Bad input throws std::invalid_argument, same as Order. That means an order
+//   that is already partly/fully filled, or an ID that isn't bigger than the
+//   last one. We check everything before matching, so if add throws, the book
+//   hasn't changed.
+// - IDs start at 1 and have to keep increasing, because the orders come from a
+//   sequencer. So we only need to remember the last ID, and a duplicate can
+//   never get in.
+// - If an incoming order crosses the spread, it trades right away: best price
+//   first, and oldest order first at the same price. The trade happens at the
+//   resting order's price. Whatever is left rests at its own price.
+// - add returns the trades in the order they happened. An empty vector doesn't
+//   allocate, but a non-empty one does, so check this in the benchmark.
+// - best_bid/best_ask return nullopt if that side is empty, since that's not an
+//   error.
+// - cancel returns the quantity that was still open, or nullopt if the order
+//   isn't in the book. Also not an error: a cancel often reaches the exchange
+//   just after the fill because of the lag between the firm's orderbook and the
+//   actual orderbook.
+// - cancel is O(log L) because index_ only knows the position in the list, so we
+//   have to find the price level first. We could store the level too, but only
+//   if the benchmark shows that it matters.
+// - bid_side_ and ask_side_ own the orders, i.e. they are responsible for
+//   destroying them. index_ just stores iterators to them.
+// - A book can't be copied. The default copy also copies the iterators in
+//   index_, so they would still point to the orders in the original book. We
+//   would have to build index_ from scratch, which is O(N), and no one needs a
+//   copy right now. If we ever do, we can add something like book.clone().
+// - A book can be moved in O(1). The nodes stay at the same place in memory, so
+//   the iterators in index_ stay valid and the default move works. Don't use the
+//   old book after that.
 
 #include <cstddef>
 #include <functional>
@@ -43,6 +49,16 @@ namespace orderbook {
 
 class OrderBook {
    public:
+    // Move-only, see Decisions. Declaring the copies stops the compiler from
+    // generating the moves and the default constructor, so ask for them back.
+    OrderBook(const OrderBook&) = delete;
+    OrderBook& operator=(const OrderBook&) = delete;
+
+    OrderBook(OrderBook&& other) noexcept = default;
+    OrderBook& operator=(OrderBook&& other) noexcept = default;
+
+    OrderBook() = default;
+
     // Matches the limit order against the opposite side and returns the trades
     // in execution order; the remainder rests on its side. Throws
     // std::invalid_argument on a non-increasing ID or an order with fills
@@ -89,9 +105,9 @@ class OrderBook {
     // Sell side: same layout, lowest price at begin().
     std::map<Price, std::list<Order>> ask_side_;
 
-    // OrderID -> the order's position in its level's list. List iterators stay
-    // valid when other orders are inserted/erased, so cancel doesn't have to
-    // scan the level.
+    // OrderID -> the order's position in its level's list; observes, doesn't
+    // own. List iterators stay valid when other orders are inserted/erased, so
+    // cancel doesn't have to scan the level.
     std::unordered_map<OrderID, std::list<Order>::iterator> index_;
 
     // Last accepted ID; the next one must be greater. 0 = none yet.
