@@ -3,7 +3,10 @@
 #include <gtest/gtest.h>
 
 #include <cstddef>
+#include <optional>
 #include <stdexcept>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "orderbook/order.h"
@@ -543,6 +546,109 @@ TEST(OrderBookCancelTest, CancelledIdCannotBeReused) {
     EXPECT_EQ(book.cancel(1), Quantity{5});
     EXPECT_THROW(book.add(buy(1, 100, 5)), std::invalid_argument);
     EXPECT_EQ(book.size(), std::size_t{0});
+}
+
+// ---- Day 14: moving a book ----
+
+static_assert(!std::is_copy_constructible_v<OrderBook>);
+static_assert(!std::is_copy_assignable_v<OrderBook>);
+static_assert(std::is_nothrow_move_constructible_v<OrderBook>);
+static_assert(std::is_nothrow_move_assignable_v<OrderBook>);
+static_assert(std::is_default_constructible_v<OrderBook>);
+
+// Buys: 5 and 3 at 100, 4 at 99. Sells: 2 and 6 at 105, 1 at 106. Last ID is 6.
+// Returning a local book only compiles because a book can be moved.
+OrderBook make_book() {
+    OrderBook book{};
+    book.add(buy(1, 100, 5));
+    book.add(buy(2, 100, 3));
+    book.add(buy(3, 99, 4));
+    book.add(sell(4, 105, 2));
+    book.add(sell(5, 105, 6));
+    book.add(sell(6, 106, 1));
+    return book;
+}
+
+// Crosses both sides completely and compares every trade.
+void expect_sweeps_match_make_book(OrderBook& book) {
+    const auto buys_hit = book.add(sell(7, 99, 12));
+    const std::vector<Trade> expected_buys{{1, 7, 100, 5}, {2, 7, 100, 3}, {3, 7, 99, 4}};
+    EXPECT_EQ(buys_hit, expected_buys);
+
+    const auto sells_hit = book.add(buy(8, 106, 9));
+    const std::vector<Trade> expected_sells{{8, 4, 105, 2}, {8, 5, 105, 6}, {8, 6, 106, 1}};
+    EXPECT_EQ(sells_hit, expected_sells);
+
+    EXPECT_EQ(book.size(), std::size_t{0});
+    EXPECT_FALSE(book.best_bid().has_value());
+    EXPECT_FALSE(book.best_ask().has_value());
+}
+
+// Cancels every order; the best prices show that it's gone from its level too.
+void expect_cancels_match_make_book(OrderBook& book) {
+    EXPECT_EQ(book.cancel(1), Quantity{5});
+    EXPECT_EQ(book.cancel(2), Quantity{3});
+    EXPECT_EQ(book.best_bid(), Price{99});
+    EXPECT_EQ(book.cancel(3), Quantity{4});
+    EXPECT_FALSE(book.best_bid().has_value());
+    EXPECT_EQ(book.cancel(4), Quantity{2});
+    EXPECT_EQ(book.cancel(5), Quantity{6});
+    EXPECT_EQ(book.best_ask(), Price{106});
+    EXPECT_EQ(book.cancel(6), Quantity{1});
+    EXPECT_FALSE(book.best_ask().has_value());
+    EXPECT_EQ(book.size(), std::size_t{0});
+}
+
+// catches: orders lost, reordered or on the wrong side after a move
+TEST(OrderBookMoveTest, MovedBookTradesEveryOrder) {
+    OrderBook source = make_book();
+    OrderBook book = std::move(source);
+    EXPECT_EQ(book.size(), std::size_t{6});
+    expect_sweeps_match_make_book(book);
+}
+
+// Matching never uses the iterators in index_, only cancel does.
+// catches: index_ still pointing at orders of the old book
+TEST(OrderBookMoveTest, MovedBookCancelsEveryOrder) {
+    OrderBook source = make_book();
+    OrderBook book = std::move(source);
+    expect_cancels_match_make_book(book);
+}
+
+// catches: last_id_ not coming along, so an old ID could be used again
+TEST(OrderBookMoveTest, MovedBookStillRejectsOldIds) {
+    OrderBook source = make_book();
+    OrderBook book = std::move(source);
+    // Cancel it first: a resting ID would be rejected even without last_id_.
+    EXPECT_EQ(book.cancel(6), Quantity{1});
+    EXPECT_THROW(book.add(buy(6, 90, 1)), std::invalid_argument);
+    EXPECT_NO_THROW(book.add(buy(7, 90, 1)));
+}
+
+// catches: the two books being merged; the old orders leaking (ASan build)
+TEST(OrderBookMoveTest, MoveIntoABookWithOrdersReplacesThem) {
+    OrderBook book{};
+    book.add(buy(10, 101, 1));
+    book.add(sell(11, 104, 1));
+    OrderBook source = make_book();
+    book = std::move(source);
+    EXPECT_FALSE(book.contains(10));
+    EXPECT_FALSE(book.contains(11));
+    EXPECT_EQ(book.size(), std::size_t{6});
+    EXPECT_EQ(book.best_bid(), Price{100});
+    EXPECT_EQ(book.best_ask(), Price{105});
+    // Uses IDs 7 and 8, so this also needs the new last ID (6), not the old one (11).
+    expect_sweeps_match_make_book(book);
+}
+
+// catches: index_ and the orders coming from different books
+TEST(OrderBookMoveTest, CancelWorksAfterMovingIntoABookWithOrders) {
+    OrderBook book{};
+    book.add(buy(10, 101, 1));
+    OrderBook source = make_book();
+    book = std::move(source);
+    EXPECT_EQ(book.cancel(10), std::nullopt);
+    expect_cancels_match_make_book(book);
 }
 }  // namespace
 }  // namespace orderbook

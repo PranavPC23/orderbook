@@ -25,6 +25,16 @@
 //   so the level is looked up by price. Storing a pointer to the level would
 //   make it O(1) average unless the level empties; revisit if the benchmark
 //   shows it matters.
+// - Ownership: bid_side_ and ask_side_ own the orders they store, i.e. they are
+//   responsible for destroying them. index_ just stores iterators to those
+//   orders.
+// - Copying is deleted: a member-by-member copy would leave the copy's index_
+//   pointing at the orders of the original book. A correct copy has to build
+//   index_ from scratch, O(N) in the number of orders. No one needs one yet, so
+//   a copy would most likely be a mistake; if we ever do, add a named clone().
+// - Moving is an O(1) transfer of ownership. The nodes stay where they are in
+//   memory, so the iterators in index_ stay valid and the default move is
+//   correct. A moved-from book must only be assigned to or destroyed.
 
 #include <cstddef>
 #include <functional>
@@ -43,6 +53,16 @@ namespace orderbook {
 
 class OrderBook {
    public:
+    // Move-only, see Decisions. Declaring the copies stops the compiler from
+    // generating the moves and the default constructor, so ask for them back.
+    OrderBook(const OrderBook&) = delete;
+    OrderBook& operator=(const OrderBook&) = delete;
+
+    OrderBook(OrderBook&& other) noexcept = default;
+    OrderBook& operator=(OrderBook&& other) noexcept = default;
+
+    OrderBook() = default;
+
     // Matches the limit order against the opposite side and returns the trades
     // in execution order; the remainder rests on its side. Throws
     // std::invalid_argument on a non-increasing ID or an order with fills
@@ -89,9 +109,9 @@ class OrderBook {
     // Sell side: same layout, lowest price at begin().
     std::map<Price, std::list<Order>> ask_side_;
 
-    // OrderID -> the order's position in its level's list. List iterators stay
-    // valid when other orders are inserted/erased, so cancel doesn't have to
-    // scan the level.
+    // OrderID -> the order's position in its level's list; observes, doesn't
+    // own. List iterators stay valid when other orders are inserted/erased, so
+    // cancel doesn't have to scan the level.
     std::unordered_map<OrderID, std::list<Order>::iterator> index_;
 
     // Last accepted ID; the next one must be greater. 0 = none yet.
