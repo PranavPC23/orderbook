@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -19,7 +20,12 @@
 //   5. Iterator      uses the constructor and []
 //   6. PushBack      uses 1-3
 //   7. Reserve       uses 1-3, push_back; begin() to see the address
-//   8. Exception     uses all of the above
+//   8. Exception     uses 1-3, push_back, reserve and copying
+//   9. Copy          uses 1-3 and push_back
+//  10. CopyAssign    uses 1-3 and push_back
+//  11. Move          uses 1-3 and push_back; begin() to see the address
+//  12. MoveAssign    uses the same as Move
+//  13. MoveElements  uses 1-3, push_back, reserve and moving
 // If several groups fail, fix the lowest number first.
 
 // tests have been written for int (representative of stack allocations)
@@ -44,8 +50,8 @@ std::string long_string(char c) { return std::string(40, c); }
 
 // ---------- Compile-time checks ----------
 
-static_assert(!std::is_copy_constructible_v<DynArray<int>>);
-static_assert(!std::is_copy_assignable_v<DynArray<int>>);
+static_assert(std::is_copy_constructible_v<DynArray<int>>);
+static_assert(std::is_copy_assignable_v<DynArray<int>>);
 // catches: a missing `explicit` (a number silently turning into an array)
 static_assert(!std::is_convertible_v<std::size_t, DynArray<int>>);
 
@@ -441,6 +447,398 @@ TEST_F(DynArrayExceptionTest, FailedReserveLeavesTheArrayUnchanged) {
         EXPECT_EQ(a.begin(), block) << "failed after " << succeed;
         EXPECT_EQ(ThrowingCopy::alive, alive) << "failed after " << succeed;
     }
+}
+
+// catches: a raw block in the copy constructor (~DynArray doesn't run)
+TEST_F(DynArrayExceptionTest, FailedCopyConstructorDoesNotLeak) {
+    DynArray<ThrowingCopy> a;
+    for (int i = 1; i <= 3; ++i) a.push_back(ThrowingCopy(i));
+    const int alive = ThrowingCopy::alive;
+    for (int succeed = 0; succeed < 3; ++succeed) {
+        ThrowingCopy::copies_left = succeed;
+        EXPECT_THROW(DynArray<ThrowingCopy>{a}, std::runtime_error);
+        EXPECT_EQ(ThrowingCopy::alive, alive) << "failed after " << succeed;
+        EXPECT_EQ(values(a), (std::vector<int>{1, 2, 3})) << "failed after " << succeed;
+    }
+}
+
+// catches: changing the target before every element has been copied
+TEST_F(DynArrayExceptionTest, FailedCopyAssignmentLeavesTheTargetUnchanged) {
+    DynArray<ThrowingCopy> a;
+    for (int i = 1; i <= 3; ++i) a.push_back(ThrowingCopy(i));
+    DynArray<ThrowingCopy> b;
+    for (int i = 8; i <= 9; ++i) b.push_back(ThrowingCopy(i));
+    const ThrowingCopy* const block = b.begin();
+    const int alive = ThrowingCopy::alive;
+    for (int succeed = 0; succeed < 3; ++succeed) {
+        ThrowingCopy::copies_left = succeed;
+        EXPECT_THROW(b = a, std::runtime_error);
+        EXPECT_EQ(values(b), (std::vector<int>{8, 9})) << "failed after " << succeed;
+        EXPECT_EQ(b.begin(), block) << "failed after " << succeed;
+        EXPECT_EQ(ThrowingCopy::alive, alive) << "failed after " << succeed;
+    }
+}
+
+// ---------- 9. Copy constructor ----------
+
+DynArray<int> make_ints(const std::vector<int>& values) {
+    DynArray<int> a;
+    for (const int v : values) a.push_back(v);
+    return a;
+}
+
+DynArray<std::string> make_strings(const std::vector<std::string>& values) {
+    DynArray<std::string> a;
+    for (const std::string& v : values) a.push_back(v);
+    return a;
+}
+
+// catches: allocating for zero elements (new T[0] is not null)
+TEST(DynArrayCopyTest, CopyOfEmptyIsEmpty) {
+    const DynArray<int> a;
+    const DynArray<int> b = a;
+    EXPECT_TRUE(b.empty());
+    EXPECT_EQ(b.capacity(), 0u);
+    EXPECT_EQ(b.begin(), nullptr);
+}
+
+TEST(DynArrayCopyTest, SingleElementIsADistinctObject) {
+    const DynArray<int> a = make_ints({7});
+    const DynArray<int> b = a;
+    EXPECT_EQ(contents(b), (std::vector<int>{7}));
+    EXPECT_NE(&a[0], &b[0]);
+}
+
+// catches: a shallow copy (shared block; double free in the ASan build)
+TEST(DynArrayCopyTest, IntsAreIndependent) {
+    DynArray<int> a = make_ints({1, 2, 3});
+    DynArray<int> b = a;
+    ASSERT_EQ(contents(b), (std::vector<int>{1, 2, 3}));
+    EXPECT_NE(a.begin(), b.begin());
+    a[0] = 10;
+    a.push_back(4);
+    b[2] = 30;
+    EXPECT_EQ(contents(a), (std::vector<int>{10, 2, 3, 4}));
+    EXPECT_EQ(contents(b), (std::vector<int>{1, 2, 30}));
+}
+
+TEST(DynArrayCopyTest, StringsAreIndependent) {
+    const std::string s = long_string('a');
+    const std::string t = long_string('b');
+    DynArray<std::string> a = make_strings({s, t, s});
+    const DynArray<std::string> b = a;
+    a[0] = "changed";
+    a.push_back(t);
+    EXPECT_EQ(contents(a), (std::vector<std::string>{"changed", t, s, t}));
+    EXPECT_EQ(contents(b), (std::vector<std::string>{s, t, s}));
+}
+// catches: copy assign that creates a block with capcity equal to original's capacity
+TEST(DynArrayCopyTest, DropsSpareCapacity) {
+    DynArray<int> a;
+    a.reserve(10);
+    for (int i = 1; i <= 3; i++) a.push_back(i);
+    DynArray<int> b = a;
+    EXPECT_EQ(b.capacity(), 3u);
+    EXPECT_EQ(contents(b), (std::vector<int>{1, 2, 3}));
+}
+TEST(DynArrayCopyTest, CopyOfReservedButEmptyIsNull) {
+    DynArray<int> a;
+    a.reserve(10);
+    DynArray<int> b = a;
+    EXPECT_EQ(b.capacity(), 0u);
+    EXPECT_EQ(b.begin(), nullptr);
+    EXPECT_TRUE(b.empty());
+}
+
+// ---------- 10. Copy assignment ----------
+
+TEST(DynArrayCopyAssignTest, EmptyToEmpty) {
+    const DynArray<int> a;
+    DynArray<int> b;
+    b = a;
+    EXPECT_TRUE(b.empty());
+    EXPECT_EQ(b.capacity(), 0u);
+    EXPECT_EQ(b.begin(), nullptr);
+}
+
+// catches: returning early when `other` is empty, which keeps the old contents
+TEST(DynArrayCopyAssignTest, EmptyOverFull) {
+    const DynArray<std::string> a;
+    DynArray<std::string> b = make_strings({long_string('a'), long_string('b')});
+    b = a;
+    EXPECT_EQ(contents(b), std::vector<std::string>{});
+    EXPECT_EQ(b.capacity(), 0u);
+    EXPECT_EQ(b.begin(), nullptr);
+}
+
+// The target is empty, shorter, and longer than the source.
+// catches: keeping the old size_; leaking the old block (ASan build)
+TEST(DynArrayCopyAssignTest, ReplacesTheOldContents) {
+    const std::string s = long_string('a');
+    const std::string t = long_string('b');
+    const std::string old = long_string('z');
+    for (const std::size_t old_size : {0u, 1u, 5u}) {
+        const DynArray<std::string> a = make_strings({s, t, s});
+        DynArray<std::string> b(old_size, old);
+        b = a;
+        EXPECT_EQ(contents(b), (std::vector<std::string>{s, t, s})) << "old size " << old_size;
+        EXPECT_NE(a.begin(), b.begin()) << "old size " << old_size;
+        b.push_back(t);
+        b[0] = "changed";
+        EXPECT_EQ(contents(a), (std::vector<std::string>{s, t, s})) << "old size " << old_size;
+    }
+}
+
+// Through a reference, because the compilers warn about a plain a = a.
+// catches: freeing the block before copying from it; a missing self-check,
+// which reallocates and invalidates pointers into the array
+TEST(DynArrayCopyAssignTest, ToItselfChangesNothing) {
+    const std::string s = long_string('a');
+    const std::string t = long_string('b');
+    DynArray<std::string> a = make_strings({s, t, s});
+    const std::string* const block = a.begin();
+    const DynArray<std::string>& same = a;
+    a = same;
+    EXPECT_EQ(block, a.begin());
+    EXPECT_EQ(contents(a), (std::vector<std::string>{s, t, s}));
+}
+// catches: copy creates a new block with capacity equal to the original
+TEST(DynArrayCopyAssignTest, DropsSpareCapacity) {
+    DynArray<int> a, b;
+    a.reserve(10);
+    for (int i = 1; i <= 3; i++) a.push_back(i);
+    b = a;
+    EXPECT_EQ(b.capacity(), 3u);
+    EXPECT_EQ(contents(b), (std::vector<int>{1, 2, 3}));
+}
+
+TEST(DynArrayCopyAssignTest, ReservedButEmptyOverFull) {
+    DynArray<std::string> a, b = make_strings({long_string('a'), long_string('b')});
+    a.reserve(10);
+    b = a;
+    EXPECT_EQ(b.capacity(), 0u);
+    EXPECT_EQ(b.begin(), nullptr);
+    EXPECT_TRUE(b.empty());
+}
+
+// ---------- 11. Move constructor ----------
+
+// catches: a missing noexcept, which makes std::vector<DynArray<T>> copy when it grows
+static_assert(std::is_nothrow_move_constructible_v<DynArray<std::string>>);
+static_assert(std::is_nothrow_move_assignable_v<DynArray<std::string>>);
+
+template <typename T>
+void expect_empty_and_null(const DynArray<T>& a) {
+    EXPECT_EQ(a.size(), 0u);
+    EXPECT_EQ(a.capacity(), 0u);
+    EXPECT_EQ(a.begin(), nullptr);
+}
+
+TEST(DynArrayMoveTest, MoveOfEmptyIsEmpty) {
+    DynArray<int> a;
+    const DynArray<int> b = std::move(a);
+    expect_empty_and_null(a);
+    expect_empty_and_null(b);
+}
+
+// The same block means that no element was touched, so the move is O(1).
+// catches: "copy, then clear the source"; a source that still owns the block
+TEST(DynArrayMoveTest, IntsKeepTheirBlock) {
+    for (const std::vector<int>& values : {std::vector<int>{7}, std::vector<int>{1, 2, 3}}) {
+        DynArray<int> a = make_ints(values);
+        const int* const block = a.begin();
+        const std::size_t capacity = a.capacity();
+        const DynArray<int> b = std::move(a);
+        EXPECT_EQ(b.begin(), block);
+        EXPECT_EQ(b.capacity(), capacity);
+        EXPECT_EQ(contents(b), values);
+        expect_empty_and_null(a);
+    }
+}
+
+TEST(DynArrayMoveTest, StringsKeepTheirBlock) {
+    const std::vector<std::string> values{long_string('a'), long_string('b'), long_string('c')};
+    DynArray<std::string> a = make_strings(values);
+    const std::string* const block = a.begin();
+    const DynArray<std::string> b = std::move(a);
+    EXPECT_EQ(b.begin(), block);
+    EXPECT_EQ(contents(b), values);
+    expect_empty_and_null(a);
+}
+
+// (added) catches: a source left in a state that breaks the invariants
+TEST(DynArrayMoveTest, SourceCanBeUsedAgain) {
+    const std::string s = long_string('a');
+    const std::string t = long_string('b');
+    DynArray<std::string> a = make_strings({s, s});
+    const DynArray<std::string> b = std::move(a);
+    a.push_back(t);
+    a.push_back(t);
+    EXPECT_EQ(contents(a), (std::vector<std::string>{t, t}));
+    EXPECT_EQ(contents(b), (std::vector<std::string>{s, s}));
+}
+
+// ---------- 12. Move assignment ----------
+
+TEST(DynArrayMoveAssignTest, EmptyOverFull) {
+    DynArray<std::string> a;
+    DynArray<std::string> b = make_strings({long_string('a'), long_string('b')});
+    b = std::move(a);
+    EXPECT_EQ(contents(b), std::vector<std::string>{});
+    expect_empty_and_null(a);
+}
+
+// catches: leaking the target's old block (ASan build)
+TEST(DynArrayMoveAssignTest, TakesTheBlockAndReplacesTheOldContents) {
+    const std::vector<std::string> values{long_string('a'), long_string('b'), long_string('c')};
+    for (const std::size_t old_size : {0u, 1u, 5u}) {
+        DynArray<std::string> a = make_strings(values);
+        const std::string* const block = a.begin();
+        DynArray<std::string> b(old_size, long_string('z'));
+        b = std::move(a);
+        EXPECT_EQ(b.begin(), block) << "old size " << old_size;
+        EXPECT_EQ(contents(b), values) << "old size " << old_size;
+        expect_empty_and_null(a);
+    }
+}
+
+// catches: freeing or clearing the block, which is also the source's block
+// catches: a move that copies into a new block
+TEST(DynArrayMoveAssignTest, ToItselfChangesNothing) {
+    const std::vector<std::string> values{long_string('a'), long_string('b')};
+    DynArray<std::string> a = make_strings(values);
+    const std::string* const block = a.begin();
+    DynArray<std::string>& same = a;
+    a = std::move(same);
+    EXPECT_EQ(a.begin(), block);
+    EXPECT_EQ(contents(a), values);
+}
+
+// ---------- 13. Moving elements: push_back(T&&) and growth ----------
+
+// catches: old elements also get copied.
+TEST(DynArrayMoveElementsTest, GrowthFromAnLvalueMovesTheOldElements) {
+    const std::string s = long_string('a');
+    const std::string t = long_string('b');
+    DynArray<std::string> a = make_strings({s, t});
+    ASSERT_EQ(a.size(),
+              a.capacity());  // assert that the capacity and size of a are equal ie growth happens
+    const char* const ptr_a0 = a[0].data();
+    const char* const ptr_a1 = a[1].data();
+    a.push_back(s);
+    EXPECT_EQ(a[0].data(), ptr_a0);
+    EXPECT_EQ(a[1].data(), ptr_a1);
+    EXPECT_EQ(contents(a), (std::vector<std::string>{s, t, s}));
+}
+// Counts what happens to it. The parameter decides whether its moves are noexcept.
+template <bool NoExcept>
+struct Counted {
+    inline static int copies = 0;
+    inline static int moves = 0;
+
+    int value{0};
+
+    Counted() = default;
+    explicit Counted(int v) : value(v) {}
+    Counted(const Counted& other) : value(other.value) { ++copies; }
+    Counted(Counted&& other) noexcept(NoExcept) : value(other.value) { ++moves; }
+    Counted& operator=(const Counted& other) {
+        value = other.value;
+        ++copies;
+        return *this;
+    }
+    Counted& operator=(Counted&& other) noexcept(NoExcept) {
+        value = other.value;
+        ++moves;
+        return *this;
+    }
+};
+
+// catches: push_back(T&&) that forgets std::move on its named parameter
+TEST(DynArrayMoveElementsTest, PushingATemporaryNeverCopies) {
+    using Item = Counted<true>;
+    DynArray<Item> a;
+    Item::copies = 0;
+    for (int i = 0; i < 100; ++i) a.push_back(Item(i));
+    EXPECT_EQ(Item::copies, 0);
+    ASSERT_EQ(a.size(), 100u);
+    for (int i = 0; i < 100; ++i) EXPECT_EQ(a[static_cast<std::size_t>(i)].value, i);
+}
+
+// (added) catches: an overload that moves from an lvalue the caller still needs
+TEST(DynArrayMoveElementsTest, PushingAnLvalueLeavesItAlone) {
+    const std::string s = long_string('a');
+    std::string value = s;
+    DynArray<std::string> a;
+    a.push_back(value);
+    EXPECT_EQ(value, s);
+    EXPECT_EQ(contents(a), (std::vector<std::string>{s}));
+}
+
+// catches: growth that always copies
+TEST(DynArrayMoveElementsTest, GrowthMovesWhenTheMoveIsNoexcept) {
+    using Item = Counted<true>;
+    DynArray<Item> a;
+    for (int i = 0; i < 4; ++i) a.push_back(Item(i));
+    Item::copies = 0;
+    a.reserve(8);
+    EXPECT_EQ(Item::copies, 0);
+    for (int i = 0; i < 4; ++i) EXPECT_EQ(a[static_cast<std::size_t>(i)].value, i);
+}
+
+// catches: growth that always moves, which loses the array if a move throws
+TEST(DynArrayMoveElementsTest, GrowthCopiesWhenTheMoveMayThrow) {
+    using Item = Counted<false>;
+    DynArray<Item> a;
+    for (int i = 0; i < 4; ++i) a.push_back(Item(i));
+
+    Item::copies = Item::moves = 0;
+    a.reserve(8);
+    EXPECT_EQ(Item::copies, 4);
+    EXPECT_EQ(Item::moves, 0);
+
+    for (int i = 4; i < 8; ++i) a.push_back(Item(i));
+    ASSERT_EQ(a.size(), a.capacity());
+    Item::copies = 0;
+    a.push_back(Item(8));  // push_back grows too
+    EXPECT_EQ(Item::copies, 8);
+    for (int i = 0; i < 9; ++i) EXPECT_EQ(a[static_cast<std::size_t>(i)].value, i);
+}
+
+// The string's letters stay at the same address only if the string was moved.
+TEST(DynArrayMoveElementsTest, GrowthKeepsTheStringsHeapBlocks) {
+    DynArray<std::string> a = make_strings({long_string('a'), long_string('b')});
+    ASSERT_EQ(a.size(), a.capacity());
+    const char* const first = a[0].data();
+    const char* const second = a[1].data();
+    a.push_back(long_string('c'));
+    EXPECT_EQ(a[0].data(), first);
+    EXPECT_EQ(a[1].data(), second);
+    EXPECT_EQ(contents(a),
+              (std::vector<std::string>{long_string('a'), long_string('b'), long_string('c')}));
+}
+
+// (added) catches: moving the old elements before taking the new value
+TEST(DynArrayMoveElementsTest, MovingInAnOwnElementWhileFull) {
+    const std::string s = long_string('a');
+    const std::string t = long_string('b');
+    DynArray<std::string> a = make_strings({s, t});
+    ASSERT_EQ(a.size(), a.capacity());
+    a.push_back(std::move(a[0]));
+    ASSERT_EQ(a.size(), 3u);  // a[0] is moved-from, so its value isn't checked
+    EXPECT_EQ(a[1], t);
+    EXPECT_EQ(a[2], s);
+}
+
+// catches: any path that needs a copy, since unique_ptr has none
+TEST(DynArrayMoveElementsTest, WorksWithAMoveOnlyType) {
+    DynArray<std::unique_ptr<int>> a;
+    for (int i = 0; i < 5; ++i) a.push_back(std::make_unique<int>(i));
+    a.reserve(20);
+    DynArray<std::unique_ptr<int>> b = std::move(a);
+    a = std::move(b);
+    ASSERT_EQ(a.size(), 5u);
+    for (int i = 0; i < 5; ++i) EXPECT_EQ(*a[static_cast<std::size_t>(i)], i);
 }
 
 }  // namespace
