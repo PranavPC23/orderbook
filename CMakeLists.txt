@@ -26,3 +26,5 @@ find_package(GTest REQUIRED)
 add_subdirectory(tests)
 
 add_subdirectory(exercises)
+
+add_subdirectory(bench)
