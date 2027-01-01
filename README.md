@@ -9,10 +9,11 @@ A limit order book with a matching engine, written in modern C++ (learning proje
 - Cancel a resting order by ID
 - Best bid/ask in O(1)
 - Replay of orders from a file
+- Latency benchmarks (p50/p99)
+
 
 ## Planned
 
-- Latency benchmarks (p50/p99)
 - A multi-threaded input pipeline
 
 ## Requirements
@@ -59,6 +60,25 @@ To generate a large random file (the same seed always gives the same file):
 python3 tools/generate_orders.py --events 1000000 --seed 1 --cancels 0.3 --out /tmp/orders.txt
 ```
 
+## Benchmark
+
+Measures throughput (best of 10 runs) and the latency of every add and cancel, and checks that each run gives the same result as `replay`. To generate a large random file and run the benchmark, from the repository root:
+
+```bash
+python3 tools/generate_orders.py --events 1000000 --seed 1 --out /tmp/orders_1m.txt
+cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build-release --target order_book_bench
+./build-release/bench/order_book_bench /tmp/orders_1m.txt
+```
+
+Baseline on an Apple M5 (Ubuntu 24.04 ARM64 VM, GCC): 51.5 ns/event, 19.4 M events/s.
+
+| Latency (ns) | p50 | p99 | p99.9 | max |
+|---|---|---|---|---|
+| add | 42 | 167 | 209 | 176958 |
+| cancel | 42 | 84 | 84 | 6542 |
+
+The clock moves in steps of about 42 ns, so use ns/event to compare two versions.
 ## Test
 
 ```bash
